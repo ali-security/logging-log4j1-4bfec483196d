@@ -24,12 +24,15 @@ import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.HashMap;
+import java.util.Map;
 
 import junit.framework.TestCase;
 
 import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.MDC;
+import org.apache.log4j.net.NestedCollectionPayloads;
 import org.apache.log4j.spi.LoggingEvent;
 
 /**
@@ -156,6 +159,75 @@ public class LoggingReceiverTest extends TestCase {
         } finally {
             socket.close();
         }
+    }
+
+    /**
+     * Sends the logback/SerialDOS nested HashSet payload inside the MDC of
+     * an otherwise valid logging event (CVE-2023-26464): it must be
+     * rejected.
+     */
+    public void testNestedHashSetsInEventAreRejected() throws Exception {
+        assertEventRejected(createEvent("nested sets", "payload",
+            NestedCollectionPayloads.nestedHashSets(20)));
+    }
+
+    /**
+     * Sends nested HashMaps, each mapping many keys to the same child map,
+     * inside the MDC of an otherwise valid logging event (CVE-2023-26464):
+     * it must be rejected.
+     */
+    public void testNestedMapFanoutInEventIsRejected() throws Exception {
+        assertEventRejected(createEvent("nested maps", "payload",
+            NestedCollectionPayloads.hashed(
+                NestedCollectionPayloads.fanoutMapChain(false, 3, 33))));
+    }
+
+    /**
+     * More events with MDC properties than the per-event collection budget
+     * must all be accepted on a single connection.
+     */
+    public void testManyEventsWithPropertiesAreReceived() throws Exception {
+        final int count = 40;
+        final Socket socket = new Socket("localhost", port);
+        try {
+            final ObjectOutputStream oos =
+                new ObjectOutputStream(socket.getOutputStream());
+            for (int i = 0; i < count; i++) {
+                oos.writeObject(createEvent("message " + i, "request",
+                                            "req-" + i));
+            }
+            oos.flush();
+
+            assertEquals(count, waitForRows(count));
+        } finally {
+            socket.close();
+        }
+    }
+
+    private void assertEventRejected(LoggingEvent event) throws Exception {
+        final Socket socket = new Socket("localhost", port);
+        try {
+            final ObjectOutputStream oos =
+                new ObjectOutputStream(socket.getOutputStream());
+            oos.writeObject(event);
+            oos.flush();
+
+            assertTrue("LoggingReceiver did not drop the connection",
+                       waitForServerClose(socket));
+        } finally {
+            socket.close();
+        }
+        assertEquals(0, waitForRows(1));
+    }
+
+    private static LoggingEvent createEvent(String message, String key,
+                                            Object value) {
+        final Map properties = new HashMap();
+        properties.put(key, value);
+        return new LoggingEvent(LoggingReceiverTest.class.getName(),
+            Logger.getLogger(LoggingReceiverTest.class),
+            System.currentTimeMillis(), Level.INFO, message, "main", null,
+            null, null, properties);
     }
 
     private static int findFreePort() throws IOException {
