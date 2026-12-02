@@ -173,7 +173,8 @@
                                      CyclicBuffer, OR,
                                      LevelMatchFilter, PatternParser, 
                                      ErrorHandler,Rewrite, JNDIUtil, LoggingReceiver,
-                                     HardenedObjectInputStream, SocketNode"/>
+                                     HardenedObjectInputStream, SocketNode,
+                                     NTEventLogAppenderDllPath"/>
 
   <!-- ================================================================= -->
   <!-- Longer unit tests                                                 -->
@@ -482,6 +483,27 @@
         fork="yes" 
         haltonfailure="${haltonfailure}"
         dir="${project.lib.home}">
+      <classpath refid="tests.classpath"/>
+      <formatter type="plain" usefile="false"/>
+      <test name="org.apache.log4j.nt.NTEventLogAppenderTest" />
+    </junit>
+  </target>
+
+  <!-- Runs the log4j.nteventlog.dll.path resolution tests on non-Windows
+       systems.  NTEventLogAppender's static initializer must load a native
+       library, so the JVM's own libverify is staged under the
+       NTEventLogAppender library name as a stub and put on
+       java.library.path.  The stub is only used to let the class
+       initialize; none of its native methods are called.  On Windows the
+       NTEventLogAppender target runs the same tests against the real DLL. -->
+  <target name="NTEventLogAppenderDllPath" depends="build" unless="is-windows">
+    <delete dir="output/ntstub"/>
+    <mkdir dir="output/ntstub"/>
+    <copy file="${java.home}/lib/${os.arch}/libverify.so"
+          tofile="output/ntstub/libNTEventLogAppender.${os.arch}.so"/>
+    <junit printsummary="yes" fork="yes"
+        haltonfailure="${haltonfailure}" dir="${basedir}">
+      <sysproperty key="java.library.path" file="output/ntstub"/>
       <classpath refid="tests.classpath"/>
       <formatter type="plain" usefile="false"/>
       <test name="org.apache.log4j.nt.NTEventLogAppenderTest" />
