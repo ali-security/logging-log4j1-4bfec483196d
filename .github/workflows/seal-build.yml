@@ -1,0 +1,78 @@
+name: seal-build
+
+# log4j 1.2.17 has no upstream GitHub Actions CI. This workflow reproduces the
+# project's own Maven release build (pom.xml): `mvn verify` compiles with
+# source/target 1.4, and the `test` phase runs the project's Ant regression
+# suite (tests/build.xml target `runAll`) through maven-antrun-plugin, then
+# packages the OSGi bundle jar. It runs in the maven:3-jdk-7 image (the
+# closest still-runnable JDK to the 1.6.0_23 the release was built with).
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Space-separated tests/build.xml test targets (e.g. 'Core XMLLayout'); empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Maven repository
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: m2-log4j-1.2.17-jdk7-${{ hashFiles('pom.xml') }}
+          restore-keys: m2-log4j-1.2.17-jdk7-
+
+      - name: Build and test (mvn verify, JDK 7)
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          mkdir -p ~/.m2/repository
+          set -o pipefail
+          docker run --rm \
+            -v "$PWD":/w -w /w \
+            -v "$HOME/.m2":/root/.m2 \
+            -e TEST_FILTER \
+            maven:3-jdk-7 bash -ec '
+              java -version; mvn -version
+              if [ -n "$TEST_FILTER" ]; then
+                mvn -B -Dmaven.site.skip=true clean test-compile org.apache.felix:maven-bundle-plugin:2.1.0:bundle
+                curl -fsSL https://archive.apache.org/dist/ant/binaries/apache-ant-1.9.16-bin.tar.gz | tar -xz -C /tmp
+                cd tests
+                /tmp/apache-ant-1.9.16/bin/ant \
+                  -lib /root/.m2/repository/junit/junit/3.8.1/junit-3.8.1.jar \
+                  -Dm2_repo=/root/.m2/repository -Dlog4j.jar=/w/target/classes -Dproject.lib.home=/w/target \
+                  $TEST_FILTER
+              else
+                mvn -B -Dmaven.site.skip=true clean verify
+              fi
+            ' 2>&1 | tee build.log
+
+      - name: Test summary
+        if: always()
+        run: |
+          awk '
+            /\[junit\] Testsuite: / { suite=$NF; next }
+            suite != "" && /\[junit\] Tests run: / {
+              line=$0; sub(/.*Tests run: /, "", line); split(line, a, /, /)
+              run=a[1]; sub(/Failures: /, "", a[2]); sub(/Errors: /, "", a[3])
+              printf "%-60s run=%d failures=%d errors=%d\n", suite, run, a[2], a[3]
+              total+=run; fail+=a[2]; err+=a[3]; n++; suite=""
+            }
+            END {
+              printf "TEST SUMMARY: %d suites, %d tests run, %d passed, %d failures, %d errors, 0 skipped\n", n, total, total-fail-err, fail, err
+            }
+          ' build.log
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: log4j-jar
+          path: target/log4j-1.2.17.jar
+          if-no-files-found: error
